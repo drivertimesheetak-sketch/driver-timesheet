@@ -521,6 +521,7 @@ select.dt-input { -webkit-appearance: none; appearance: none; padding-right: 32p
 [data-theme="bg-rose-50"] { --tint: #ffe9ec; } [data-theme="bg-orange-50"] { --tint: #ffeedd; } [data-theme="bg-amber-50"] { --tint: #fff4cc; } [data-theme="bg-emerald-50"] { --tint: #ddf6e7; }
 [data-theme="bg-sky-50"] { --tint: #def1ff; } [data-theme="bg-indigo-50"] { --tint: #ebeeff; } [data-theme="bg-violet-50"] { --tint: #f0e8ff; } [data-theme="bg-slate-50"] { --tint: #fff; }
 .dt-themebtn { background: var(--tint); }
+@media (max-width: 480px) { html, body { background: var(--tint); } } /* 画面の外側も下のタブと同じ色 */
 
 /* ヘッダー: 1段目=年月と操作、2段目=残業・休出 */
 .dt-header { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; padding: calc(env(safe-area-inset-top) + 8px) 12px 0; background: var(--tint); }
@@ -1634,6 +1635,11 @@ select.dt-input { -webkit-appearance: none; appearance: none; padding-right: 32p
                     } catch (_) { }
                 }
             };
+
+            // 画面の外側の色を、下のタブの色にそろえる（iPhoneで画面の下にすきまが残っても目立たないように）
+            useEffect(() => {
+                document.documentElement.dataset.theme = themeColor;
+            }, [themeColor]);
 
             // アプリライクな表示（PWA/フルスクリーン）のためのメタタグ設定
             useEffect(() => {
@@ -6907,6 +6913,72 @@ select.dt-input { -webkit-appearance: none; appearance: none; padding-right: 32p
                 </div>
             );
         };
+
+        // 画面の下にすきまができたら直す
+        // iPhoneのホーム画面から開くと、起動直後やキーボードを閉じた後などに、画面の高さが実際より短く伝わることがある（iOSの不具合）。
+        // 足りない分は描けない場所なので、高さを足すと下のタブが切れる。画面全体を一度だけ外して戻し、iOSに高さを測り直させる
+        const keepFullScreen = () => {
+            const rootEl = document.getElementById('root');
+            let triedHeight = 0;
+            let tries = 0;
+
+            const isTyping = () => document.activeElement?.matches('input, textarea, select');
+
+            // 画面の上端の余白。0なら、時計の帯の下から始まる設定なので、高さが短くて正しい
+            const getTopInset = () => {
+                const probe = document.createElement('div');
+                probe.style.cssText = 'position:fixed;visibility:hidden;padding-top:env(safe-area-inset-top)';
+                document.body.appendChild(probe);
+                const inset = parseFloat(getComputedStyle(probe).paddingTop) || 0;
+                probe.remove();
+                return inset;
+            };
+
+            const fix = () => {
+                if (isTyping() || document.hidden) return;
+
+                // キーボードに押し上げられたまま戻らないとき（この画面自体は本来スクロールしない）
+                if (window.scrollY > 0 || window.visualViewport?.offsetTop > 0) window.scrollTo(0, 0);
+
+                if (!navigator.standalone) return;
+                const isLandscape = window.innerWidth > window.innerHeight;
+                const fullHeight = Math[isLandscape ? 'min' : 'max'](window.screen.width, window.screen.height);
+                const missing = fullHeight - window.innerHeight;
+                if (missing <= 4) { tries = 0; return; } // 全画面になっている
+                if (missing > 120 || (!isLandscape && getTopInset() === 0)) return;
+
+                // 直らない端末で何度もくり返さない
+                if (triedHeight !== window.innerHeight) tries = 0;
+                if (tries >= 3) return;
+                triedHeight = window.innerHeight;
+                tries++;
+
+                const scrolled = [...rootEl.querySelectorAll('*')]
+                    .filter(el => el.scrollTop > 0 || el.scrollLeft > 0)
+                    .map(el => [el, el.scrollTop, el.scrollLeft]);
+                rootEl.style.height = '100vh';
+                rootEl.style.display = 'none';
+                void rootEl.offsetHeight;
+                rootEl.style.display = '';
+                void rootEl.offsetHeight;
+                rootEl.style.height = '';
+                scrolled.forEach(([el, top, left]) => { el.scrollTop = top; el.scrollLeft = left; });
+            };
+
+            let timers = [];
+            const schedule = () => {
+                timers.forEach(clearTimeout);
+                timers = [150, 500, 1200].map(ms => setTimeout(fix, ms));
+            };
+            const restart = () => { tries = 0; schedule(); };
+
+            ['pageshow', 'orientationchange', 'focusout'].forEach(name => window.addEventListener(name, restart));
+            document.addEventListener('visibilitychange', restart);
+            window.addEventListener('resize', schedule);
+            window.visualViewport?.addEventListener('resize', schedule);
+            restart();
+        };
+        keepFullScreen();
 
         const root = createRoot(document.getElementById('root'));
         root.render(<App />);
