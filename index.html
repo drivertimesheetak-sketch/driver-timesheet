@@ -45,6 +45,13 @@ body {
     overscroll-behavior-y: none; /* バウンススクロール防止 */
 }
 #root { width: 100%; height: 100%; }
+/* iPhoneのホーム画面から開いたとき: ページが画面より短いと、iOSが表示範囲を短くして下にすきまを作るので、画面全体の高さを確保する */
+@supports (-webkit-touch-callout: none) {
+    @media (display-mode: standalone) {
+        html { min-height: min(100lvh, calc(100% + env(safe-area-inset-top))); }
+        body { overflow: visible; }
+    }
+}
 h1, h2, h3, h4, h5, p, ul, pre { margin: 0; padding: 0; }
 ul { list-style: none; }
 svg { flex: none; display: block; }
@@ -6915,14 +6922,27 @@ select.dt-input { -webkit-appearance: none; appearance: none; padding-right: 32p
         };
 
         // 画面の下にすきまができたら直す
-        // iPhoneのホーム画面から開くと、起動直後やキーボードを閉じた後などに、画面の高さが実際より短く伝わることがある（iOSの不具合）。
-        // 足りない分は描けない場所なので、高さを足すと下のタブが切れる。画面全体を一度だけ外して戻し、iOSに高さを測り直させる
+        // iPhoneのホーム画面から開くと、キーボードを閉じた後などに、画面の高さが実際より短いまま戻らないことがある（iOSの不具合）。
+        // 足りない分は描けない場所なので、アプリを引き伸ばすと下のタブが切れる。iOSに画面を測り直させて、本来の高さに戻す
         const keepFullScreen = () => {
+            const html = document.documentElement;
             const rootEl = document.getElementById('root');
+            const viewportMeta = document.querySelector('meta[name="viewport"]');
+            const viewportContent = viewportMeta.content;
             let triedHeight = 0;
             let tries = 0;
 
-            const isTyping = () => document.activeElement?.matches('input, textarea, select');
+            const getFullHeight = () => {
+                if (!navigator.standalone) return window.innerHeight;
+                const isLandscape = window.innerWidth > window.innerHeight;
+                return Math[isLandscape ? 'min' : 'max'](window.screen.width, window.screen.height);
+            };
+
+            // キーボードが出ている間は触らない（入力欄が選ばれたままでも、キーボードが閉じていれば直す）
+            const isKeyboardOpen = () => {
+                const visible = window.visualViewport?.height ?? window.innerHeight;
+                return !!document.activeElement?.matches('input, textarea') && getFullHeight() - visible > 150;
+            };
 
             // 画面の上端の余白。0なら、時計の帯の下から始まる設定なので、高さが短くて正しい
             const getTopInset = () => {
@@ -6934,41 +6954,60 @@ select.dt-input { -webkit-appearance: none; appearance: none; padding-right: 32p
                 return inset;
             };
 
+            // 測り直させる方法。iOSの版で効くものが違うので、直るまで順に試す
+            const remeasure = [
+                // 1. アプリ全体を一度外して戻す
+                () => {
+                    const scrolled = [...rootEl.querySelectorAll('*')]
+                        .filter(el => el.scrollTop > 0 || el.scrollLeft > 0)
+                        .map(el => [el, el.scrollTop, el.scrollLeft]);
+                    rootEl.style.display = 'none';
+                    void rootEl.offsetHeight;
+                    rootEl.style.display = '';
+                    void rootEl.offsetHeight;
+                    scrolled.forEach(([el, top, left]) => { el.scrollTop = top; el.scrollLeft = left; });
+                },
+                // 2. ページの高さを変えて、少し動かす
+                () => {
+                    html.style.minHeight = `${getFullHeight() + 1}px`;
+                    window.scrollTo(0, 1);
+                    setTimeout(() => {
+                        html.style.minHeight = '';
+                        window.scrollTo(0, 0);
+                    }, 120);
+                },
+                // 3. 画面の設定を付け直す
+                () => {
+                    viewportMeta.content = viewportContent.replace('viewport-fit=cover', 'viewport-fit=auto');
+                    setTimeout(() => { viewportMeta.content = viewportContent; }, 120);
+                },
+            ];
+
             const fix = () => {
-                if (isTyping() || document.hidden) return;
+                if (document.hidden || isKeyboardOpen()) return;
 
                 // キーボードに押し上げられたまま戻らないとき（この画面自体は本来スクロールしない）
-                if (window.scrollY > 0 || window.visualViewport?.offsetTop > 0) window.scrollTo(0, 0);
-
+                const viewport = window.visualViewport;
+                const isShifted = window.scrollY > 0 || viewport?.offsetTop > 0;
+                if (isShifted) window.scrollTo(0, 0);
                 if (!navigator.standalone) return;
+
+                const missing = getFullHeight() - Math.min(window.innerHeight, viewport?.height ?? Infinity);
+                if (missing <= 4 && !(viewport?.offsetTop > 0)) { tries = 0; return; } // 全画面になっている
                 const isLandscape = window.innerWidth > window.innerHeight;
-                const fullHeight = Math[isLandscape ? 'min' : 'max'](window.screen.width, window.screen.height);
-                const missing = fullHeight - window.innerHeight;
-                if (missing <= 4) { tries = 0; return; } // 全画面になっている
                 if (missing > 120 || (!isLandscape && getTopInset() === 0)) return;
 
                 // 直らない端末で何度もくり返さない
                 if (triedHeight !== window.innerHeight) tries = 0;
-                if (tries >= 3) return;
+                if (tries >= remeasure.length) return;
                 triedHeight = window.innerHeight;
-                tries++;
-
-                const scrolled = [...rootEl.querySelectorAll('*')]
-                    .filter(el => el.scrollTop > 0 || el.scrollLeft > 0)
-                    .map(el => [el, el.scrollTop, el.scrollLeft]);
-                rootEl.style.height = '100vh';
-                rootEl.style.display = 'none';
-                void rootEl.offsetHeight;
-                rootEl.style.display = '';
-                void rootEl.offsetHeight;
-                rootEl.style.height = '';
-                scrolled.forEach(([el, top, left]) => { el.scrollTop = top; el.scrollLeft = left; });
+                remeasure[tries++]();
             };
 
             let timers = [];
             const schedule = () => {
                 timers.forEach(clearTimeout);
-                timers = [150, 500, 1200].map(ms => setTimeout(fix, ms));
+                timers = [300, 700, 1200, 1800, 2600].map(ms => setTimeout(fix, ms));
             };
             const restart = () => { tries = 0; schedule(); };
 
